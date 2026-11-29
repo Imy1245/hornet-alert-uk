@@ -1,6 +1,12 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hornet Alert UK</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#20251f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Hornet Alert">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#20251f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -44,6 +50,11 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 .guide-card ul{margin:8px 0 0;padding-left:20px}
 .guide-card a{color:#20251f;font-weight:700}
 .leaflet-popup-content{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px;line-height:1.45}
+.pills{display:flex;gap:5px;align-items:center}
+.pill.new-pill{background:#20251f;color:#fff}
+.status p.new-line{margin-top:10px;font-weight:800;opacity:1}
+.check-row{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.check-row .btn{margin-top:0}
 </style></head>
 <body><div class="app">
 <header class="top"><div class="brand">🐝 Hornet Alert UK<small>Live monitoring · Sherborne, Dorset</small></div><button type="button" class="bell" id="bellBtn" aria-label="Notifications">🔔</button></header>
@@ -51,7 +62,7 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 
 <!-- ============ HOME ============ -->
 <section id="view-home" class="view active">
-<section class="status"><div class="tiny">YOUR ALERT AREA</div><h1 id="areaTitle">📍 Sherborne · 50 miles</h1><p>Monitoring the official Asian Hornet Map UK for new sightings and nests near Sherborne. The map is checked every 10 minutes.</p><button type="button" class="settings" id="settingsBtn">⚙️ Alert settings</button></section>
+<section class="status"><div class="tiny">YOUR ALERT AREA</div><h1 id="areaTitle">📍 Sherborne · 50 miles</h1><p>Monitoring the official Asian Hornet Map UK for new sightings and nests near Sherborne. The map is checked every 10 minutes.</p><p class="new-line" id="newSinceVisit" hidden></p><button type="button" class="settings" id="settingsBtn">⚙️ Alert settings</button></section>
 
 <div id="settingsPanel" class="panel" hidden>
 <h3>Alert settings</h3>
@@ -65,6 +76,8 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 </div>
 
 <div class="stats"><div class="stat">🚨<small>Nearby confirmed</small><b id="statNearby">—</b></div><div class="stat">🪹<small>Confirmed nests</small><b id="statNests">—</b></div><div class="stat">🗺️<small>South West records</small><b id="statSW">—</b></div><div class="stat">🔄<small>Last checked</small><b id="statChecked">—</b></div></div>
+
+<div class="check-row"><button type="button" class="btn light" id="checkNowBtn">Check now</button><span class="muted" id="checkNowResult"></span></div>
 
 <div id="loadError" class="error" hidden></div>
 
@@ -80,7 +93,7 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 <h2>Trusted source monitor</h2>
 <div class="alert green"><div class="topline">Official sources <span class="pill">ACTIVE</span></div><div class="meta">NBU · APHA · Defra/GOV.UK · BBKA</div><p>Alerts keep their original source and wording from the monitored map. A new record on the map does not automatically mean it is officially confirmed.</p></div>
 <div class="alert green"><div class="topline">Community sources <span class="pill">SEPARATE</span></div><div class="meta">Associations · councils · reputable news</div><p>Useful for early awareness, but clearly labelled and never treated as official confirmation without verification.</p></div>
-<p class="source">Data comes from the public Asian Hornet Map UK. Classification and dates are derived from the wording on that map; some records have no date. New records are checked every 10 minutes and the owner is emailed when new ones are found.</p>
+<p class="source">Data comes from the public Asian Hornet Map UK. Classification and dates are derived from the wording on that map; some records have no date. New records are checked every 10 minutes and the owner is emailed when new ones are found. Push notifications can also be turned on from the bell.</p>
 </section>
 
 <!-- ============ ALERTS ============ -->
@@ -135,6 +148,14 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 <section id="view-notifications" class="view">
 <h2>Notifications</h2>
 <p class="muted">When the monitor finds a new record on the map, it creates a GitHub issue in the project repository, and GitHub emails the repository owner. Make sure GitHub notifications for this repository are turned on.</p>
+
+<div class="panel" id="pushPanel">
+<h3>Push notifications</h3>
+<p class="muted" id="pushStatus">Checking…</p>
+<p class="muted" id="pushHomeScreenHint" hidden>On iPhone, push notifications only work once this app is added to your Home Screen. In Safari, tap Share, then “Add to Home Screen”, then open the app from your Home Screen and turn notifications on here.</p>
+<button type="button" class="btn" id="pushToggle" hidden>Turn on push notifications</button>
+</div>
+
 <p class="muted" id="latestNote">Loading…</p>
 <div id="latestList"><p class="muted">Loading…</p></div>
 </section>
@@ -155,6 +176,14 @@ var SHERBORNE = { lat: 50.9466, lon: -2.5180 };
 var SW_COUNTIES = ["dorset", "somerset", "devon", "cornwall", "wiltshire", "gloucestershire", "glos", "hampshire", "hants", "bristol"];
 var SETTINGS_KEY = "hornet-alert-settings";
 var DEFAULT_SETTINGS = { radiusMiles: 50, confirmedOnly: false };
+// VAPID public key for Web Push. Public by design: it is sent to
+// the browser's push service when subscribing. The matching
+// private key is NOT in this file — it lives only in the Vercel
+// environment variables (VAPID_PRIVATE_KEY).
+var VAPID_PUBLIC_KEY = "BJyQ2phLZr7zWCRBfGuiKuTAngwOGTYUGKj2af2YAhseU9qV7TVy8aGp7K9NGbRIE0q0JIhHhgWjrIOKstYqfVg";
+var SEEN_KEY = "hornet-alert-seen-ids";
+var LAST_VISIT_KEY = "hornet-alert-last-visit";
+var PUSH_STATE_KEY = "hornet-alert-push";
 
 var settings = loadSettings();
 var allRecords = [];
@@ -166,6 +195,10 @@ var currentFilter = "all";
 var currentView = "home";
 var homeMap = null;
 var fullMap = null;
+// Record IDs that are new since the last visit, keyed by ID.
+// Computed once per page load from the stored seen set, so the
+// NEW badges survive filter and settings changes during a visit.
+var newIds = {};
 
 function loadSettings() {
   try {
@@ -184,6 +217,59 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch (e) {}
+}
+
+// "New since you last looked" — tracked by stable record ID, not
+// by date, because some records have no extractable date.
+// First ever visit: nothing is marked new. The current records
+// are simply the starting picture, so their IDs are stored
+// silently and only genuinely later records get a NEW badge.
+function loadSeenIds() {
+  try {
+    var stored = JSON.parse(localStorage.getItem(SEEN_KEY) || "null");
+    if (Array.isArray(stored)) return stored;
+  } catch (e) {}
+  return null;
+}
+
+function saveSeenIds(ids) {
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(ids));
+    localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString());
+  } catch (e) {}
+}
+
+function updateNewLine(count) {
+  var line = document.getElementById("newSinceVisit");
+  if (count > 0) {
+    line.hidden = false;
+    line.textContent = count + " new since your last visit";
+  } else {
+    line.hidden = true;
+    line.textContent = "";
+  }
+}
+
+function computeNewIds() {
+  var previousSeen = loadSeenIds();
+  newIds = {};
+  if (previousSeen === null) {
+    saveSeenIds(allRecords.map(function (record) { return record.id; }));
+    updateNewLine(0);
+    return 0;
+  }
+  var seen = {};
+  previousSeen.forEach(function (id) { seen[id] = true; });
+  var count = 0;
+  settingsFiltered(allRecords).forEach(function (record) {
+    if (!seen[record.id]) {
+      newIds[record.id] = true;
+      count++;
+    }
+  });
+  updateNewLine(count);
+  saveSeenIds(allRecords.map(function (record) { return record.id; }));
+  return count;
 }
 
 function haversineMiles(lat1, lon1, lat2, lon2) {
@@ -306,8 +392,9 @@ function mapsLink(record) {
 function cardHtml(record) {
   var distance = distanceFromSherborne(record);
   var distanceText = distance === null ? "Distance unknown" : Math.round(distance) + " miles from Sherborne";
+  var newBadge = newIds[record.id] ? '<span class="pill new-pill">NEW</span>' : "";
   var html = '<article class="' + recordClass(record) + '" tabindex="0">';
-  html += '<div class="topline"><span>' + escapeHtml(recordTitle(record)) + '</span><span class="pill">' + escapeHtml(String(record.status || "unclassified").toUpperCase()) + '</span></div>';
+  html += '<div class="topline"><span>' + escapeHtml(recordTitle(record)) + '</span><span class="pills">' + newBadge + '<span class="pill">' + escapeHtml(String(record.status || "unclassified").toUpperCase()) + '</span></span></div>';
   html += '<div class="meta">' + escapeHtml(record.location || "Location not given") + ' · ' + escapeHtml(formatDate(record.eventDate)) + ' · ' + escapeHtml(distanceText) + '</div>';
   html += '<p>' + escapeHtml(record.description || "") + '</p>';
   html += '<div class="source">Source: Asian Hornet Map UK</div>';
@@ -464,7 +551,7 @@ function showView(name) {
   if (name === "home") initHomeMap();
   if (name === "map") initFullMap();
   if (name === "updates") loadUpdates();
-  if (name === "notifications") loadLatest();
+  if (name === "notifications") { loadLatest(); refreshPushUI(); }
 }
 
 function loadUpdates() {
@@ -530,6 +617,181 @@ function loadLatest() {
     });
 }
 
+// ---------- Push notifications ----------
+
+function pushSupported() {
+  return ("serviceWorker" in navigator) &&
+    ("PushManager" in window) &&
+    ("Notification" in window);
+}
+
+function isIOS() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent || "") ||
+    (navigator.platform === "MacIntel" &&
+      navigator.maxTouchPoints > 1);
+}
+
+function isStandalone() {
+  return (window.navigator.standalone === true) ||
+    window.matchMedia("(display-mode: standalone)").matches;
+}
+
+function urlBase64ToUint8Array(base64String) {
+  var padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  var base64 = (base64String + padding)
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  var rawData = window.atob(base64);
+  var outputArray = new Uint8Array(rawData.length);
+  for (var i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+// Refresh the push section. Called when the Notifications view is
+// opened — never on page load, so permission is only ever asked
+// for after a tap on the button.
+function refreshPushUI() {
+  var hint = document.getElementById("pushHomeScreenHint");
+  var button = document.getElementById("pushToggle");
+  var statusEl = document.getElementById("pushStatus");
+  hint.hidden = true;
+  button.hidden = true;
+
+  if (!pushSupported()) {
+    statusEl.textContent = "Push notifications are not supported in this browser. They work in Safari on iPhone (16.4 or later) when the app is added to the Home Screen, and in Chrome on Android and desktop.";
+    return;
+  }
+
+  // On iPhone, Web Push only works from a Home Screen web app.
+  if (isIOS() && !isStandalone()) {
+    statusEl.textContent = "Push notifications need the app on your Home Screen first.";
+    hint.hidden = false;
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    statusEl.textContent = "Notifications are turned off for this site. In Safari, tap the aA button, choose Website Settings, and allow Notifications — then come back here.";
+    return;
+  }
+
+  navigator.serviceWorker.getRegistration().then(function (registration) {
+    if (!registration) {
+      statusEl.textContent = "Get a notification on this phone as soon as the monitor finds a new record near Sherborne.";
+      button.textContent = "Turn on push notifications";
+      button.hidden = false;
+      return;
+    }
+    return registration.pushManager.getSubscription().then(function (subscription) {
+      if (subscription) {
+        try { localStorage.setItem(PUSH_STATE_KEY, "on"); } catch (e) {}
+        statusEl.textContent = "Push notifications are on for this phone. You will get a notification when the monitor finds a new record near Sherborne.";
+        button.textContent = "Turn off push notifications";
+      } else {
+        statusEl.textContent = "Get a notification on this phone as soon as the monitor finds a new record near Sherborne.";
+        button.textContent = "Turn on push notifications";
+      }
+      button.hidden = false;
+    });
+  }).catch(function () {
+    statusEl.textContent = "Push notifications could not be checked just now. Please try again later.";
+  });
+}
+
+function enablePush() {
+  var statusEl = document.getElementById("pushStatus");
+  statusEl.textContent = "Asking for permission…";
+  Notification.requestPermission().then(function (permission) {
+    if (permission !== "granted") {
+      refreshPushUI();
+      return;
+    }
+    return navigator.serviceWorker.register("/sw.js").then(function (registration) {
+      return registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    }).then(function (subscription) {
+      return fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "subscribe",
+          subscription: subscription.toJSON()
+        })
+      }).then(function (response) { return response.json(); }).then(function (data) {
+        if (!data.ok) throw new Error(data.error || "The subscription could not be saved.");
+        try { localStorage.setItem(PUSH_STATE_KEY, "on"); } catch (e) {}
+        refreshPushUI();
+      });
+    });
+  }).catch(function (error) {
+    statusEl.textContent = "Push notifications could not be turned on: " + error.message;
+  });
+}
+
+function disablePush() {
+  var statusEl = document.getElementById("pushStatus");
+  statusEl.textContent = "Turning off…";
+  navigator.serviceWorker.getRegistration().then(function (registration) {
+    if (!registration) { refreshPushUI(); return null; }
+    return registration.pushManager.getSubscription().then(function (subscription) {
+      if (!subscription) { refreshPushUI(); return null; }
+      var endpoint = subscription.endpoint;
+      return subscription.unsubscribe().then(function () {
+        return fetch("/api/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "unsubscribe", endpoint: endpoint })
+        });
+      }).then(function () {
+        try { localStorage.setItem(PUSH_STATE_KEY, "off"); } catch (e) {}
+        refreshPushUI();
+      });
+    });
+  }).catch(function (error) {
+    statusEl.textContent = "Push notifications could not be turned off: " + error.message;
+  });
+}
+
+// ---------- Check now ----------
+
+// "Check now" fetches the current records and compares them with
+// the IDs seen on previous visits, so anything not seen before
+// shows as NEW. It deliberately uses the read-only /api/check-map
+// — NOT /api/check-new-records. The monitor endpoint advances the
+// shared Redis baseline on every call, so a manual check through
+// it would mark new records as seen and the GitHub monitor would
+// then find nothing new: no issue, no email, no push. Reading
+// the map leaves the baseline alone, so alerts still fire on the
+// next scheduled run.
+function checkNow() {
+  var button = document.getElementById("checkNowBtn");
+  var result = document.getElementById("checkNowResult");
+  button.disabled = true;
+  result.textContent = "Checking…";
+  fetch("/api/check-map")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      if (!data.ok) throw new Error(data.error || "The map data could not be read.");
+      allRecords = data.records || data.records2026 || [];
+      checkedAt = data.checkedAt || null;
+      var freshCount = computeNewIds();
+      renderAll();
+      if (currentView === "home") initHomeMap();
+      if (freshCount > 0) {
+        result.textContent = freshCount + " new record" + (freshCount === 1 ? "" : "s") + " found — see below.";
+      } else {
+        result.textContent = "Nothing new — last checked just now.";
+      }
+    })
+    .catch(function (error) {
+      result.textContent = "The check did not work — please try again. (" + error.message + ")";
+    })
+    .finally(function () { button.disabled = false; });
+}
+
 function loadData() {
   var errorBox = document.getElementById("loadError");
   errorBox.hidden = true;
@@ -545,6 +807,7 @@ function loadData() {
       if (!data.ok) throw new Error(data.error || "The map data could not be read.");
       allRecords = data.records || data.records2026 || [];
       checkedAt = data.checkedAt || null;
+      computeNewIds();
       renderAll();
       if (currentView === "home") initHomeMap();
     })
@@ -636,6 +899,14 @@ document.getElementById("latestList").addEventListener("click", function (event)
   var card = event.target.closest(".alert");
   if (card) card.classList.toggle("open");
 });
+
+document.getElementById("pushToggle").addEventListener("click", function () {
+  var button = document.getElementById("pushToggle");
+  if (button.textContent.indexOf("Turn off") === 0) disablePush();
+  else enablePush();
+});
+
+document.getElementById("checkNowBtn").addEventListener("click", checkNow);
 
 loadData();
 </script>
