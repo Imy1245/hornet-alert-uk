@@ -5,15 +5,134 @@ on:
     - cron: '3,13,23,33,43,53 * * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   check-hornet-map:
     runs-on: ubuntu-latest
 
     steps:
       - name: Check for new hornet map records
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Ask the monitor endpoint for any records that have
+          # appeared on the map since the stored baseline.
+          # --fail makes API errors fail this run visibly.
           curl --fail --silent --show-error \
             --retry 2 \
             --retry-delay 10 \
             --max-time 60 \
+            -o new-records.json \
             "https://hornet-alert-uk.vercel.app/api/check-new-records"
+
+          # Work out whether there is anything new, and if so
+          # build the text of a GitHub issue for it.
+          # Creating an issue emails the repository owner
+          # through their GitHub notification settings, which
+          # is how new-record alerts reach Imogen.
+          python3 - <<'PY'
+          import json
+          import math
+          import sys
+
+          SHERBORNE_LAT = 50.9466
+          SHERBORNE_LON = -2.5180
+          APP_URL = "https://hornet-alert-uk.vercel.app/"
+
+          def haversine_miles(lat1, lon1, lat2, lon2):
+              earth_radius_miles = 3958.8
+              d_lat = math.radians(lat2 - lat1)
+              d_lon = math.radians(lon2 - lon1)
+              a = (
+                  math.sin(d_lat / 2) ** 2
+                  + math.cos(math.radians(lat1))
+                  * math.cos(math.radians(lat2))
+                  * math.sin(d_lon / 2) ** 2
+              )
+              return earth_radius_miles * 2 * math.asin(math.sqrt(a))
+
+          with open("new-records.json", encoding="utf-8") as handle:
+              data = json.load(handle)
+
+          if not data.get("ok"):
+              print("Monitor endpoint returned ok=false:", data, file=sys.stderr)
+              sys.exit(1)
+
+          new_records = data.get("newRecords") or []
+          found = data.get("newRecordsFound", len(new_records))
+          checked_at = data.get("checkedAt") or ""
+          checked_date = checked_at[:10]
+
+          if found == 0 or not new_records:
+              print("No new hornet records. No issue created.")
+              sys.exit(0)
+
+          lines = []
+          lines.append("New records have appeared on the monitored Asian Hornet Map UK since the last check.")
+          lines.append("")
+          lines.append(f"Checked at: {checked_at}")
+          lines.append(f"New records found: {found}")
+          lines.append("")
+          lines.append("## New records")
+          lines.append("")
+
+          for record in new_records:
+              location = record.get("location") or "Location not given"
+              record_type = record.get("type") or "other"
+              status = record.get("status") or "unclassified"
+              event_date = record.get("eventDate") or "Date not given"
+              description = record.get("description") or ""
+              latitude = record.get("latitude")
+              longitude = record.get("longitude")
+              if latitude is not None and longitude is not None:
+                  distance = haversine_miles(
+                      SHERBORNE_LAT, SHERBORNE_LON, latitude, longitude
+                  )
+                  distance_text = f"{distance:.0f} miles from Sherborne"
+              else:
+                  distance_text = "Distance unknown"
+              lines.append(f"### {location}")
+              lines.append("")
+              lines.append(f"- Type: {record_type}")
+              lines.append(f"- Status: {status}")
+              lines.append(f"- Date: {event_date}")
+              lines.append(f"- Distance: {distance_text}")
+              if description:
+                  lines.append(f"- Description: {description}")
+              if latitude is not None and longitude is not None:
+                  lines.append(
+                      f"- Map: https://www.google.com/maps/search/?api=1&query={latitude},{longitude}"
+                  )
+              lines.append("")
+
+          lines.append("## View them in the app")
+          lines.append("")
+          lines.append(APP_URL)
+          lines.append("")
+          lines.append(
+              "Classification and dates are derived from the wording on the "
+              "monitored map. A new record means newly added to the map since "
+              "the stored baseline; it does not automatically mean officially confirmed."
+          )
+
+          with open("issue-body.md", "w", encoding="utf-8") as handle:
+              handle.write("\n".join(lines))
+
+          with open("issue-title.txt", "w", encoding="utf-8") as handle:
+              handle.write(
+                  f"\U0001f41d New Asian hornet records detected \u2014 {checked_date}"
+              )
+
+          print(f"{found} new record(s). Issue text prepared.")
+          PY
+
+          # Only create an issue when the Python step found
+          # new records. Otherwise exit cleanly with nothing sent.
+          if [ -f issue-body.md ]; then
+            gh issue create \
+              --title "$(cat issue-title.txt)" \
+              --body-file issue-body.md
+          fi
