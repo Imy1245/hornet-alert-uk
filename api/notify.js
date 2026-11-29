@@ -13,13 +13,24 @@
 //   (VAPID_SUBJECT defaults to mailto:imysshop@gmail.com)
 //   plus the usual Redis variables.
 //
-// Optional: if NOTIFY_SECRET is set, the caller must send it as
-// the x-notify-secret header. The monitor workflow sends it when
-// the GitHub secret exists; when it is not set, the endpoint
-// accepts calls without it.
+// NOTIFY_SECRET is mandatory (finding #11): if it is not set
+// in Vercel, the endpoint fails closed with a 500 instead of
+// accepting unauthenticated calls. The caller must send it as
+// the x-notify-secret header. The monitor workflow sends the
+// matching GitHub repo secret NOTIFY_SECRET, and fails loudly
+// if that secret is empty.
 //
 // Only the monitor workflow should call this endpoint. It is
 // called with at most 25 records at a time.
+//
+// POST { records: [...], articles: [...], checkedAt: "..." }
+//   records — new map records (see below).
+//   articles — new high-priority APHA articles, included in
+//     the message text when present.
+//   checkedAt — the monitor's check time; used for the
+//     notification tag so each batch gets its own tag
+//     (finding #25) and multiple alerts stack instead of
+//     replacing each other in the notification shade.
 
 import webPush from "web-push";
 
@@ -104,10 +115,19 @@ export default async function handler(req, res) {
 
   const notifySecret = process.env.NOTIFY_SECRET;
 
-  if (
-    notifySecret &&
-    req.headers["x-notify-secret"] !== notifySecret
-  ) {
+  // Mandatory (finding #11): fail closed when the secret is
+  // not set, rather than accepting unauthenticated calls.
+  if (!notifySecret) {
+    return res.status(500).json({
+      ok: false,
+      error:
+        "NOTIFY_SECRET is not set. Add NOTIFY_SECRET to the " +
+        "Vercel environment variables and the matching GitHub " +
+        "repo secret; the endpoint refuses unauthenticated calls."
+    });
+  }
+
+  if (req.headers["x-notify-secret"] !== notifySecret) {
     return res.status(403).json({
       ok: false,
       error: "Forbidden."
@@ -165,13 +185,19 @@ export default async function handler(req, res) {
     ? body.records.slice(0, 25)
     : [];
 
-  if (records.length === 0) {
+  const articles = Array.isArray(body && body.articles)
+    ? body.articles.slice(0, 5)
+    : [];
+
+  if (records.length === 0 && articles.length === 0) {
     return res.status(200).json({
       ok: true,
       sent: 0,
       failed: 0,
       removed: 0,
-      note: "No records to announce."
+      authFailed: 0,
+      vapidInvalid: false,
+      note: "No records or articles to announce."
     });
   }
 
@@ -181,7 +207,7 @@ export default async function handler(req, res) {
   if (records.length === 1) {
     title = "New Asian hornet record near Sherborne";
     text = shortDescription(records[0]);
-  } else {
+  } else if (records.length > 1) {
     title = `${records.length} new Asian hornet records near Sherborne`;
     text = records
       .slice(0, 2)
@@ -190,13 +216,39 @@ export default async function handler(req, res) {
     if (records.length > 2) {
       text += `, and ${records.length - 2} more.`;
     }
+  } else {
+    title =
+      articles.length === 1
+        ? "New APHA article on Asian hornets"
+        : `${articles.length} new APHA articles on Asian hornets`;
+    text = articles
+      .map(article => article.title || "Untitled article")
+      .join("; ");
   }
+
+  if (records.length > 0 && articles.length > 0) {
+    const firstArticle = articles[0].title || "Untitled article";
+    text +=
+      articles.length === 1
+        ? ` Also new from APHA: ${firstArticle}.`
+        : ` Also new from APHA: ${firstArticle}, and ${
+            articles.length - 1
+          } more.`;
+  }
+
+  // One tag per batch (finding #25): every push used to share
+  // the tag "hornet-alert-new-record", so a second alert
+  // replaced the first in the notification shade. The tag now
+  // carries the monitor's check time, so separate batches stack.
+  const tagTime = String(
+    (body && body.checkedAt) || new Date().toISOString()
+  ).replace(/[^A-Za-z0-9-_]/g, "-");
 
   const payload = JSON.stringify({
     title,
     body: text,
     url: APP_URL,
-    tag: "hornet-alert-new-record"
+    tag: `hornet-alert-new-record-${tagTime}`
   });
 
   try {
@@ -214,6 +266,17 @@ export default async function handler(req, res) {
     let sent = 0;
     let failed = 0;
     let removed = 0;
+
+    // 401/403 from the push service means the VAPID keys are
+    // wrong — usually because they were rotated (finding #26).
+    // Rotating the keys invalidates every stored subscription,
+    // so the subscriptions are NOT deleted here: deleting them
+    // would silently drop push for the owner. Instead the
+    // count is surfaced in the response, and the workflow
+    // warns about it. Fix: rotate the keys, then the owner
+    // toggles push off and on again in the app to re-subscribe
+    // (see the README runbook).
+    let authFailed = 0;
 
     for (const endpoint of endpoints) {
       let subscription;
@@ -244,6 +307,11 @@ export default async function handler(req, res) {
             endpoint
           );
           removed++;
+        } else if (
+          error.statusCode === 401 ||
+          error.statusCode === 403
+        ) {
+          authFailed++;
         } else {
           failed++;
         }
@@ -255,6 +323,8 @@ export default async function handler(req, res) {
       sent,
       failed,
       removed,
+      authFailed,
+      vapidInvalid: authFailed > 0,
       subscriptions: endpoints.length
     });
 

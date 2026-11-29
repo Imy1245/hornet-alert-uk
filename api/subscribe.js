@@ -22,6 +22,28 @@ export default async function handler(req, res) {
     });
   }
 
+  // Speed bump against junk filling the 50-slot cap
+  // (finding #16): a browser always sends Origin (and
+  // Referer) with a POST fetch. If either header is present
+  // but points somewhere other than this app, refuse. This
+  // is not real security — headers can be faked — but it
+  // stops casual abuse from other sites. Requests with no
+  // Origin/Referer at all are still accepted.
+  const APP_ORIGIN = "https://hornet-alert-uk.vercel.app";
+
+  const origin = req.headers.origin || "";
+  const referer = req.headers.referer || "";
+
+  if (
+    (origin && !origin.startsWith(APP_ORIGIN)) ||
+    (referer && !referer.startsWith(APP_ORIGIN))
+  ) {
+    return res.status(403).json({
+      ok: false,
+      error: "Forbidden."
+    });
+  }
+
   const redisUrl =
     process.env.KV_REST_API_URL ||
     process.env.UPSTASH_REDIS_REST_URL;
