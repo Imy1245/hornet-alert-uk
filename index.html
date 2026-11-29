@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Hornet Alert">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#20251f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .app{max-width:480px;margin:auto;min-height:100vh;padding-bottom:84px}.top{padding:25px 20px 17px;background:#fff;border-bottom:1px solid #dde2da;display:flex;justify-content:space-between;align-items:center}.brand{font-weight:850;font-size:24px}.brand small{display:block;color:#6d756b;font-size:12px;font-weight:600;margin-top:3px}.bell{border:0;background:#f1f3ee;border-radius:12px;padding:11px;font-size:18px}
@@ -83,7 +83,7 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 
 <h2>Latest alerts</h2>
 <p class="muted" id="homeNote">Loading live records…</p>
-<div class="filters" id="filters"><button type="button" class="filter active" data-filter="all">All</button><button type="button" class="filter" data-filter="confirmed">Confirmed</button><button type="button" class="filter" data-filter="nests">Nests</button><button type="button" class="filter" data-filter="official">Official</button></div>
+<div class="filters" id="filters"><button type="button" class="filter active" data-filter="all">All</button><button type="button" class="filter" data-filter="confirmed">Confirmed</button><button type="button" class="filter" data-filter="nests">Nests</button></div>
 <div id="homeAlerts"><p class="muted">Loading live records…</p></div>
 
 <h2>Activity near Sherborne</h2>
@@ -91,8 +91,8 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 <p class="muted">Red markers are nests, amber markers are sightings and grey markers are other records. The dark marker is Sherborne. Tap a marker for details.</p>
 
 <h2>Trusted source monitor</h2>
-<div class="alert green"><div class="topline">Official sources <span class="pill">ACTIVE</span></div><div class="meta">NBU · APHA · Defra/GOV.UK · BBKA</div><p>Alerts keep their original source and wording from the monitored map. A new record on the map does not automatically mean it is officially confirmed.</p></div>
-<div class="alert green"><div class="topline">Community sources <span class="pill">SEPARATE</span></div><div class="meta">Associations · councils · reputable news</div><p>Useful for early awareness, but clearly labelled and never treated as official confirmation without verification.</p></div>
+<div class="alert green" id="sourceStatusCard"><div class="topline">Official sources <span class="pill" id="sourceStatusPill">CHECKING…</span></div><div class="meta">APHA Science Blog · bee-health feed</div><p id="sourceStatusText">Checking the official updates feed…</p></div>
+<p class="muted">Community reports from associations, councils and news are not monitored by this app — only the official map above and the APHA feed. Open the Updates tab for the latest APHA articles.</p>
 <p class="source">Data comes from the public Asian Hornet Map UK. Classification and dates are derived from the wording on that map; some records have no date. New records are checked every 10 minutes and the owner is emailed when new ones are found. Push notifications can also be turned on from the bell.</p>
 </section>
 
@@ -168,7 +168,7 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,
 <button type="button" data-view="updates"><span>📰</span>Updates</button>
 <button type="button" data-view="guide"><span>📚</span>Guide</button>
 </nav>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/vendor/leaflet/leaflet.js"></script>
 <script>
 "use strict";
 
@@ -188,9 +188,15 @@ var PUSH_STATE_KEY = "hornet-alert-push";
 var settings = loadSettings();
 var allRecords = [];
 var checkedAt = null;
+// The monitor's last run, from /api/latest (finding #6). The
+// "Last checked" stat shows this, not the page-load time.
+var monitorCheckedAt = null;
 var latestData = null;
 var sourcesLoaded = false;
 var sourcesFailed = false;
+// The APHA feed data, fetched once for the Home status card
+// and reused by the Updates tab (finding #13).
+var sourcesData = null;
 var currentFilter = "all";
 var currentView = "home";
 var homeMap = null;
@@ -262,7 +268,11 @@ function computeNewIds() {
   previousSeen.forEach(function (id) { seen[id] = true; });
   var count = 0;
   settingsFiltered(allRecords).forEach(function (record) {
-    if (!seen[record.id]) {
+    // A record counts as seen under its new ID or its old
+    // (description-based) ID, so the fingerprint change does
+    // not mark every existing record NEW on the first load
+    // after the update.
+    if (!seen[record.id] && !seen[record.legacyId]) {
       newIds[record.id] = true;
       count++;
     }
@@ -334,7 +344,10 @@ function recordClass(record) {
 function isSouthWest(record, radiusMiles) {
   var text = ((record.location || "") + " " + (record.description || "")).toLowerCase();
   for (var i = 0; i < SW_COUNTIES.length; i++) {
-    if (text.indexOf(SW_COUNTIES[i]) !== -1) return true;
+    // Word boundaries (finding #24): "hants" must match the
+    // county, not a word that merely contains those letters.
+    var pattern = new RegExp("\\b" + SW_COUNTIES[i] + "\\b");
+    if (pattern.test(text)) return true;
   }
   var distance = distanceFromSherborne(record);
   return distance !== null && distance <= radiusMiles;
@@ -350,7 +363,10 @@ function settingsFiltered(records) {
 }
 
 function chipFiltered(records) {
-  if (currentFilter === "confirmed" || currentFilter === "official") {
+  // "Official" used to be a separate chip that did exactly
+  // the same thing as "Confirmed", so it was removed
+  // (finding #9).
+  if (currentFilter === "confirmed") {
     return records.filter(function (record) { return record.status === "confirmed"; });
   }
   if (currentFilter === "nests") {
@@ -406,7 +422,7 @@ function cardHtml(record) {
     html += '<div style="margin-top:8px"><a href="' + escapeHtml(mapsLink(record)) + '" target="_blank" rel="noopener">Open in Google Maps</a></div>';
   }
   html += '</div>';
-  html += '<div class="tap-hint">Tap to show details</div>';
+  html += '<div class="tap-hint">Tap or press Enter to show details</div>';
   html += '</article>';
   return html;
 }
@@ -418,14 +434,27 @@ function renderLists() {
   var note = "Showing " + visible.length + " record" + (visible.length === 1 ? "" : "s") +
     " within " + settings.radiusMiles + " miles of Sherborne" +
     (settings.confirmedOnly ? " (confirmed only)" : "") + ".";
-  document.getElementById("homeNote").textContent = note;
   document.getElementById("alertsNote").textContent = note;
   if (visible.length === 0) {
     homeList.innerHTML = '<p class="muted">No records match the current filter and settings.</p>';
     alertsList.innerHTML = '<p class="muted">No records match the current filter and settings.</p>';
+    document.getElementById("homeNote").textContent = note;
     return;
   }
+  // Home shows the first 10 only; say so, and link to the
+  // full list instead of silently hiding the rest
+  // (finding #10).
+  document.getElementById("homeNote").textContent =
+    visible.length > 10
+      ? "Showing 10 of " + visible.length + " records within " + settings.radiusMiles + " miles of Sherborne" +
+        (settings.confirmedOnly ? " (confirmed only)" : "") + "."
+      : note;
   homeList.innerHTML = visible.slice(0, 10).map(cardHtml).join("");
+  if (visible.length > 10) {
+    homeList.innerHTML += '<button type="button" class="btn light" id="viewAllBtn">View all ' + visible.length + ' alerts →</button>';
+    var viewAll = document.getElementById("viewAllBtn");
+    if (viewAll) viewAll.addEventListener("click", function () { showView("alerts"); });
+  }
   alertsList.innerHTML = visible.map(cardHtml).join("");
 }
 
@@ -434,7 +463,10 @@ function renderStats() {
   document.getElementById("statNearby").textContent = stats.nearbyConfirmed;
   document.getElementById("statNests").textContent = stats.confirmedNests;
   document.getElementById("statSW").textContent = stats.southWest;
-  document.getElementById("statChecked").textContent = formatCheckedAt(checkedAt);
+  // "Last checked" is the monitor's last run, from /api/latest
+  // (finding #6) — not the moment this page loaded. Falls back
+  // to the page-load time until /api/latest answers.
+  document.getElementById("statChecked").textContent = formatCheckedAt(monitorCheckedAt || checkedAt);
   document.getElementById("areaTitle").textContent = "📍 Sherborne · " + settings.radiusMiles + " miles";
   document.getElementById("mapNote").textContent = "Showing records within " + settings.radiusMiles + " miles of Sherborne" +
     (settings.confirmedOnly ? " (confirmed only)" : "") + ".";
@@ -557,23 +589,20 @@ function showView(name) {
 function loadUpdates() {
   if (sourcesLoaded) return;
   var container = document.getElementById("updatesList");
+  // The Home status card already fetched the feed once; reuse
+  // it instead of fetching again (finding #13).
+  if (sourcesData && sourcesData.ok) {
+    renderUpdates(sourcesData);
+    return;
+  }
   container.innerHTML = '<p class="muted">Loading updates…</p>';
   fetch("/api/check-sources")
     .then(function (response) { return response.json(); })
     .then(function (data) {
       if (!data.ok) throw new Error(data.error || "The updates feed could not be read.");
-      sourcesLoaded = true;
-      var articles = data.articles || [];
-      if (articles.length === 0) {
-        container.innerHTML = '<p class="muted">No hornet articles found in the APHA bee-health feed.</p>';
-        return;
-      }
-      container.innerHTML = articles.map(function (article) {
-        return '<div class="article"><a href="' + escapeHtml(article.url || "#") + '" target="_blank" rel="noopener">' +
-          escapeHtml(article.title || "Untitled") + '</a><div class="meta">' +
-          escapeHtml(formatCheckedAt(article.published)) + ' · ' + escapeHtml(article.type || "information") +
-          '</div></div>';
-      }).join("");
+      sourcesData = data;
+      updateSourceStatus();
+      renderUpdates(data);
     })
     .catch(function (error) {
       sourcesFailed = true;
@@ -582,6 +611,47 @@ function loadUpdates() {
       var retry = document.getElementById("updatesRetry");
       if (retry) retry.addEventListener("click", function () { sourcesLoaded = false; loadUpdates(); });
     });
+}
+
+function renderUpdates(data) {
+  var container = document.getElementById("updatesList");
+  sourcesLoaded = true;
+  var articles = data.articles || [];
+  if (articles.length === 0) {
+    container.innerHTML = '<p class="muted">No hornet articles found in the APHA bee-health feed.</p>';
+    return;
+  }
+  container.innerHTML = articles.map(function (article) {
+    // Articles that mention hornets only in their body are
+    // labelled as such (finding #27).
+    var bodyOnly = article.matchedIn === "content"
+      ? ' · mentioned in the article, not the title'
+      : "";
+    return '<div class="article"><a href="' + escapeHtml(article.url || "#") + '" target="_blank" rel="noopener">' +
+      escapeHtml(article.title || "Untitled") + '</a><div class="meta">' +
+      escapeHtml(formatCheckedAt(article.published)) + ' · ' + escapeHtml(article.type || "information") + bodyOnly +
+      '</div></div>';
+  }).join("");
+}
+
+// The "Trusted source monitor" card on Home shows the real
+// state of the APHA feed (finding #13): when it was last
+// fetched successfully, or that it could not be reached —
+// instead of a hardcoded "ACTIVE" that stayed up even when
+// the feed was down.
+function updateSourceStatus() {
+  var pill = document.getElementById("sourceStatusPill");
+  var text = document.getElementById("sourceStatusText");
+  if (!sourcesData || !sourcesData.ok) {
+    pill.textContent = "UNREACHABLE";
+    text.textContent = "The APHA bee-health feed could not be reached just now. The map alerts above are unaffected — try the Updates tab again later.";
+    return;
+  }
+  pill.textContent = "LIVE";
+  var count = (sourcesData.articles || []).length;
+  text.textContent = "Last checked " + formatCheckedAt(sourcesData.checkedAt) + " — " + count +
+    " hornet article" + (count === 1 ? "" : "s") + " in the APHA bee-health feed. " +
+    "Alerts keep their original source and wording from the monitored map. A new record on the map does not automatically mean it is officially confirmed.";
 }
 
 function renderLatest() {
@@ -672,7 +742,14 @@ function refreshPushUI() {
   }
 
   if (Notification.permission === "denied") {
-    statusEl.textContent = "Notifications are turned off for this site. In Safari, tap the aA button, choose Website Settings, and allow Notifications — then come back here.";
+    // For a Home Screen web app, notification control lives in
+    // iOS Settings > Notifications, where the app appears under
+    // the name it was saved as — not in Safari's Website
+    // Settings (finding #18). Flipping the iOS toggle alone
+    // does not create the push subscription: the button here
+    // must be tapped again afterwards. If the app is not
+    // listed at all, the icon needs removing and re-adding.
+    statusEl.textContent = "Notifications are turned off for this app. Open the Settings app, tap Notifications, find Hornet Alert UK in the list, and turn on Allow Notifications — then come back here and tap Turn on push notifications again. If Hornet Alert UK is not listed there, remove the app from your Home Screen and add it again, then open it and turn notifications on here.";
     return;
   }
 
@@ -775,7 +852,7 @@ function checkNow() {
     .then(function (response) { return response.json(); })
     .then(function (data) {
       if (!data.ok) throw new Error(data.error || "The map data could not be read.");
-      allRecords = data.records || data.records2026 || [];
+      allRecords = data.records || data.recordsCurrentYear || [];
       checkedAt = data.checkedAt || null;
       var freshCount = computeNewIds();
       renderAll();
@@ -805,7 +882,7 @@ function loadData() {
     .then(function (response) { return response.json(); })
     .then(function (data) {
       if (!data.ok) throw new Error(data.error || "The map data could not be read.");
-      allRecords = data.records || data.records2026 || [];
+      allRecords = data.records || data.recordsCurrentYear || [];
       checkedAt = data.checkedAt || null;
       computeNewIds();
       renderAll();
@@ -826,8 +903,29 @@ function loadData() {
 
   fetch("/api/latest")
     .then(function (response) { return response.json(); })
-    .then(function (data) { latestData = data; })
+    .then(function (data) {
+      latestData = data;
+      // The monitor's last run drives the "Last checked" stat
+      // (finding #6); re-render the stats once it arrives.
+      if (data && data.lastCheckedAt) {
+        monitorCheckedAt = data.lastCheckedAt;
+        renderStats();
+      }
+    })
     .catch(function () { latestData = null; });
+
+  // Fetch the APHA feed once for the Home "Trusted source
+  // monitor" card (finding #13); the Updates tab reuses it.
+  fetch("/api/check-sources")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      sourcesData = data;
+      updateSourceStatus();
+    })
+    .catch(function () {
+      sourcesData = null;
+      updateSourceStatus();
+    });
 }
 
 document.querySelectorAll("nav button").forEach(function (button) {
@@ -899,6 +997,22 @@ document.getElementById("latestList").addEventListener("click", function (event)
   var card = event.target.closest(".alert");
   if (card) card.classList.toggle("open");
 });
+
+// Keyboard support for alert cards (finding #17): the cards
+// are focusable (tabindex="0") but Enter/Space did nothing.
+function toggleCardOnKey(event) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.target.closest("a")) return;
+  var card = event.target.closest(".alert");
+  if (card) {
+    event.preventDefault();
+    card.classList.toggle("open");
+  }
+}
+
+document.getElementById("homeAlerts").addEventListener("keydown", toggleCardOnKey);
+document.getElementById("allAlerts").addEventListener("keydown", toggleCardOnKey);
+document.getElementById("latestList").addEventListener("keydown", toggleCardOnKey);
 
 document.getElementById("pushToggle").addEventListener("click", function () {
   var button = document.getElementById("pushToggle");
