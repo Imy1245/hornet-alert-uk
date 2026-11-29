@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hornet Alert UK v2</title>
+<title>Hornet Alert UK</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#20251f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .app{max-width:480px;margin:auto;min-height:100vh;padding-bottom:84px}.top{padding:25px 20px 17px;background:#fff;border-bottom:1px solid #dde2da;display:flex;justify-content:space-between;align-items:center}.brand{font-weight:850;font-size:24px}.brand small{display:block;color:#6d756b;font-size:12px;font-weight:600;margin-top:3px}.bell{border:0;background:#f1f3ee;border-radius:12px;padding:11px;font-size:18px}
@@ -11,30 +12,631 @@ h2{font-size:18px;margin:21px 0 9px}.alert{background:#fff;border:1px solid #dde
 .filters{display:flex;gap:7px;overflow:auto}.filter{white-space:nowrap;border:1px solid #d9dfd6;background:white;border-radius:99px;padding:8px 11px;font-size:12px;font-weight:700}.filter.active{background:#20251f;color:#fff}
 nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(480px,100%);background:#fff;border-top:1px solid #d9dfd6;display:flex;justify-content:space-around;padding:9px 2px calc(9px + env(safe-area-inset-bottom));z-index:9}nav button{border:0;background:none;color:#747b72;font-size:11px;font-weight:750}nav button span{font-size:19px;display:block;margin-bottom:2px}nav button.active{color:#20251f}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:78px;background:#20251f;color:white;padding:12px 15px;border-radius:12px;font-size:13px;display:none;z-index:20;max-width:90%}
+/* Live-app additions */
+[hidden]{display:none!important}
+.view{display:none}
+.view.active{display:block}
+.map.leaflet-map{background:#e7eee4}
+.map.leaflet-map:before,.map.leaflet-map:after{display:none}
+.map.tall{height:420px}
+.mk{display:block;width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.45)}
+.mk.nest{background:#b42318}
+.mk.sighting{background:#d98a00}
+.mk.other{background:#6d756b}
+.mk.home{background:#20251f}
+.muted{font-size:12px;color:#6d756b;line-height:1.5}
+.error{background:#fdecea;border:1px solid #f5c6c2;border-radius:14px;padding:14px;margin:14px 0;font-size:13px;line-height:1.5}
+.btn{border:0;background:#20251f;color:#fff;border-radius:11px;padding:11px 14px;font-weight:800;font-size:13px;margin-top:10px}
+.btn.light{background:#fff;color:#20251f;border:1px solid #d9dfd6}
+.panel{background:#fff;border:1px solid #dde2da;border-radius:15px;padding:15px;margin-bottom:14px}
+.panel h3{margin:0 0 10px;font-size:15px}
+.panel label{display:block;font-size:13px;padding:7px 0}
+.panel input{margin-right:8px}
+.details{display:none;margin-top:10px;padding-top:10px;border-top:1px dashed #dde2da;font-size:13px;line-height:1.5}
+.alert.open .details{display:block}
+.details a{color:#20251f;font-weight:700}
+.tap-hint{font-size:11px;color:#6d756b;margin-top:8px}
+.article{background:#fff;border:1px solid #dde2da;border-radius:14px;padding:14px;margin-bottom:9px}
+.article a{color:#20251f;font-weight:800;text-decoration:none;font-size:14px;line-height:1.4}
+.article .meta{font-size:12px;color:#6d756b;margin-top:6px}
+.guide-card{background:#fff;border:1px solid #dde2da;border-radius:14px;padding:15px;margin-bottom:10px;font-size:13px;line-height:1.55}
+.guide-card h3{margin:0 0 8px;font-size:15px}
+.guide-card ul{margin:8px 0 0;padding-left:20px}
+.guide-card a{color:#20251f;font-weight:700}
+.leaflet-popup-content{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px;line-height:1.45}
 </style></head>
 <body><div class="app">
-<header class="top"><div class="brand">🐝 Hornet Alert UK<small>Live monitoring dashboard · v2 prototype</small></div><button class="bell" onclick="toast('Notifications are enabled in this prototype 🔔')">🔔</button></header>
+<header class="top"><div class="brand">🐝 Hornet Alert UK<small>Live monitoring · Sherborne, Dorset</small></div><button type="button" class="bell" id="bellBtn" aria-label="Notifications">🔔</button></header>
 <main>
-<section class="status"><div class="tiny">YOUR ALERT AREA</div><h1>📍 Sherborne · 50 miles</h1><p>Monitoring official and trusted sources for new Asian hornet information.</p><button class="settings" onclick="toast('Settings: radius, counties and alert types')">⚙️ Alert settings</button></section>
-<div class="stats"><div class="stat">🚨<small>Nearby confirmed</small><b>2</b></div><div class="stat">🪹<small>Confirmed nests</small><b>1</b></div><div class="stat">🗺️<small>South West records</small><b>12</b></div><div class="stat">🔄<small>Last checked</small><b>14:45</b></div></div>
+
+<!-- ============ HOME ============ -->
+<section id="view-home" class="view active">
+<section class="status"><div class="tiny">YOUR ALERT AREA</div><h1 id="areaTitle">📍 Sherborne · 50 miles</h1><p>Monitoring the official Asian Hornet Map UK for new sightings and nests near Sherborne. The map is checked every 10 minutes.</p><button type="button" class="settings" id="settingsBtn">⚙️ Alert settings</button></section>
+
+<div id="settingsPanel" class="panel" hidden>
+<h3>Alert settings</h3>
+<p class="muted" style="margin-top:0">Settings are saved on this device and apply to the counts, the alert lists and the maps.</p>
+<label><strong>Alert radius</strong></label>
+<label><input type="radio" name="radius" value="25"> 25 miles from Sherborne</label>
+<label><input type="radio" name="radius" value="50"> 50 miles from Sherborne</label>
+<label><input type="radio" name="radius" value="100"> 100 miles from Sherborne</label>
+<label><input type="checkbox" id="confirmedOnly"> Confirmed records only</label>
+<button type="button" class="btn" id="settingsDone">Done</button>
+</div>
+
+<div class="stats"><div class="stat">🚨<small>Nearby confirmed</small><b id="statNearby">—</b></div><div class="stat">🪹<small>Confirmed nests</small><b id="statNests">—</b></div><div class="stat">🗺️<small>South West records</small><b id="statSW">—</b></div><div class="stat">🔄<small>Last checked</small><b id="statChecked">—</b></div></div>
+
+<div id="loadError" class="error" hidden></div>
 
 <h2>Latest alerts</h2>
-<div class="filters"><button class="filter active" onclick="toast('Showing all alerts')">All</button><button class="filter" onclick="toast('Confirmed records')">Confirmed</button><button class="filter" onclick="toast('Nests')">Nests</button><button class="filter" onclick="toast('Official updates')">Official</button></div>
-<div class="alert"><div class="topline">New confirmed sighting <span class="pill">CONFIRMED</span></div><div class="meta">Dorset · 24 Sept 2026 · 23 miles</div><p>New record detected in the monitored feed. The production app will show the exact official location when published.</p><div class="source">Source: National Bee Unit / official record · 14:42</div></div>
-<div class="alert amber"><div class="topline">New official information <span class="pill">UPDATE</span></div><div class="meta">South West · 24 Sept 2026</div><p>Source change detected. Review the original announcement before sharing.</p><div class="source">Source: BBKA / official information · 14:40</div></div>
+<p class="muted" id="homeNote">Loading live records…</p>
+<div class="filters" id="filters"><button type="button" class="filter active" data-filter="all">All</button><button type="button" class="filter" data-filter="confirmed">Confirmed</button><button type="button" class="filter" data-filter="nests">Nests</button><button type="button" class="filter" data-filter="official">Official</button></div>
+<div id="homeAlerts"><p class="muted">Loading live records…</p></div>
 
-<h2>South West activity</h2>
-<div class="map"><div class="maptag">Illustrative prototype map</div><i class="dot d1"></i><i class="dot d2"></i><i class="dot d3"></i><i class="me"></i></div>
+<h2>Activity near Sherborne</h2>
+<div class="map leaflet-map" id="homeMap"></div>
+<p class="muted">Red markers are nests, amber markers are sightings and grey markers are other records. The dark marker is Sherborne. Tap a marker for details.</p>
 
 <h2>Trusted source monitor</h2>
-<div class="alert green"><div class="topline">Official sources <span class="pill">ACTIVE</span></div><div class="meta">NBU · APHA · Defra/GOV.UK · BBKA</div><p>Every production alert will retain its original source, publication time and retrieval time.</p></div>
+<div class="alert green"><div class="topline">Official sources <span class="pill">ACTIVE</span></div><div class="meta">NBU · APHA · Defra/GOV.UK · BBKA</div><p>Alerts keep their original source and wording from the monitored map. A new record on the map does not automatically mean it is officially confirmed.</p></div>
 <div class="alert green"><div class="topline">Community sources <span class="pill">SEPARATE</span></div><div class="meta">Associations · councils · reputable news</div><p>Useful for early awareness, but clearly labelled and never treated as official confirmation without verification.</p></div>
-<p class="source">Prototype records and map points are illustrative. Current official information is available through the BBKA map and government/NBU material. The BBKA says its map is updated with the NBU's rolling 2026 information. </p>
-</main>
-<nav><button class="active"><span>🏠</span>Home</button><button onclick="toast('Alerts screen — next build')"><span>🚨</span>Alerts</button><button onclick="toast('Map screen — next build')"><span>🗺️</span>Map</button><button onclick="toast('Updates screen — next build')"><span>📰</span>Updates</button><button onclick="toast('Guide screen — next build')"><span>📚</span>Guide</button></nav>
-<div class="toast" id="toast"></div>
-<script>function toast(t){let e=document.getElementById('toast');e.textContent=t;e.style.display='block';clearTimeout(window.tt);window.tt=setTimeout(()=>e.style.display='none',2200)}</script>
-</div></body></html>
+<p class="source">Data comes from the public Asian Hornet Map UK. Classification and dates are derived from the wording on that map; some records have no date. New records are checked every 10 minutes and the owner is emailed when new ones are found.</p>
+</section>
 
-npm i @vercel/analytics
-import { Analytics } from "@vercel/analytics/next"
+<!-- ============ ALERTS ============ -->
+<section id="view-alerts" class="view">
+<h2>All alerts</h2>
+<p class="muted" id="alertsNote">Loading live records…</p>
+<div id="allAlerts"><p class="muted">Loading live records…</p></div>
+</section>
+
+<!-- ============ MAP ============ -->
+<section id="view-map" class="view">
+<h2>Map</h2>
+<p class="muted" id="mapNote">Loading live records…</p>
+<div class="map leaflet-map tall" id="fullMap"></div>
+<p class="muted">Red markers are nests, amber markers are sightings and grey markers are other records. The dark marker is Sherborne. Tap a marker for details.</p>
+</section>
+
+<!-- ============ UPDATES ============ -->
+<section id="view-updates" class="view">
+<h2>Official updates</h2>
+<p class="muted">Recent Asian hornet articles from the APHA Science Blog bee-health feed.</p>
+<div id="updatesList"><p class="muted">Loading updates…</p></div>
+</section>
+
+<!-- ============ GUIDE ============ -->
+<section id="view-guide" class="view">
+<h2>Asian hornet guide</h2>
+<div class="guide-card"><h3>How to recognise one</h3>
+<p>The yellow-legged hornet (<em>Vespa velutina</em>), often called the Asian hornet, has:</p>
+<ul>
+<li>Yellow lower legs — the clearest field mark.</li>
+<li>A dark, velvety brown-black body with a broad orange band towards the end of the abdomen.</li>
+<li>A dark face with an orange band.</li>
+<li>Workers around 25&nbsp;mm long; queens up to about 30&nbsp;mm.</li>
+</ul>
+<p>It is smaller than the European hornet, which is browner, has more yellow markings on its abdomen, and brownish legs rather than yellow ones.</p></div>
+<div class="guide-card"><h3>If you see one, or find a nest</h3>
+<ul>
+<li>Do not disturb a nest, and keep people and pets away from it.</li>
+<li>If it is safe, photograph it from a distance — a photo helps with identification.</li>
+<li>Report it through the Asian Hornet Watch app, or on GOV.UK.</li>
+<li>Tell your local beekeeping association and the National Bee Unit.</li>
+<li>Do not try to remove a nest yourself.</li>
+</ul></div>
+<div class="guide-card"><h3>Useful links</h3>
+<p><a href="https://www.bbka.org.uk/" target="_blank" rel="noopener">British Beekeepers Association (BBKA)</a><br>
+<a href="https://www.nationalbeeunit.com/" target="_blank" rel="noopener">National Bee Unit</a><br>
+<a href="https://www.gov.uk/guidance/asian-hornet-bee-pest" target="_blank" rel="noopener">GOV.UK — Asian hornet: how to identify and report</a></p></div>
+</section>
+
+<!-- ============ NOTIFICATIONS ============ -->
+<section id="view-notifications" class="view">
+<h2>Notifications</h2>
+<p class="muted">When the monitor finds a new record on the map, it creates a GitHub issue in the project repository, and GitHub emails the repository owner. Make sure GitHub notifications for this repository are turned on.</p>
+<p class="muted" id="latestNote">Loading…</p>
+<div id="latestList"><p class="muted">Loading…</p></div>
+</section>
+
+</main>
+<nav>
+<button type="button" class="active" data-view="home"><span>🏠</span>Home</button>
+<button type="button" data-view="alerts"><span>🚨</span>Alerts</button>
+<button type="button" data-view="map"><span>🗺️</span>Map</button>
+<button type="button" data-view="updates"><span>📰</span>Updates</button>
+<button type="button" data-view="guide"><span>📚</span>Guide</button>
+</nav>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+
+var SHERBORNE = { lat: 50.9466, lon: -2.5180 };
+var SW_COUNTIES = ["dorset", "somerset", "devon", "cornwall", "wiltshire", "gloucestershire", "glos", "hampshire", "hants", "bristol"];
+var SETTINGS_KEY = "hornet-alert-settings";
+var DEFAULT_SETTINGS = { radiusMiles: 50, confirmedOnly: false };
+
+var settings = loadSettings();
+var allRecords = [];
+var checkedAt = null;
+var latestData = null;
+var sourcesLoaded = false;
+var sourcesFailed = false;
+var currentFilter = "all";
+var currentView = "home";
+var homeMap = null;
+var fullMap = null;
+
+function loadSettings() {
+  try {
+    var stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    if (stored && [25, 50, 100].indexOf(stored.radiusMiles) !== -1) {
+      return {
+        radiusMiles: stored.radiusMiles,
+        confirmedOnly: stored.confirmedOnly === true
+      };
+    }
+  } catch (e) {}
+  return { radiusMiles: DEFAULT_SETTINGS.radiusMiles, confirmedOnly: DEFAULT_SETTINGS.confirmedOnly };
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch (e) {}
+}
+
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  var earthRadiusMiles = 3958.8;
+  var dLat = (lat2 - lat1) * Math.PI / 180;
+  var dLon = (lon2 - lon1) * Math.PI / 180;
+  var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return earthRadiusMiles * 2 * Math.asin(Math.sqrt(a));
+}
+
+function distanceFromSherborne(record) {
+  if (typeof record.latitude !== "number" || typeof record.longitude !== "number") return null;
+  return haversineMiles(SHERBORNE.lat, SHERBORNE.lon, record.latitude, record.longitude);
+}
+
+function escapeHtml(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatDate(isoDate) {
+  if (!isoDate) return "Date not given";
+  var date = new Date(isoDate + "T12:00:00Z");
+  if (isNaN(date.getTime())) return isoDate;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" });
+}
+
+function formatCheckedAt(isoDate) {
+  if (!isoDate) return "—";
+  var date = new Date(isoDate);
+  if (isNaN(date.getTime())) return "—";
+  var day = date.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
+  var time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
+  return day + ", " + time;
+}
+
+function recordTitle(record) {
+  if (record.type === "nest") {
+    return record.status === "confirmed" ? "Confirmed nest" : "Reported nest";
+  }
+  if (record.type === "sighting") {
+    if (record.status === "confirmed") return "Confirmed sighting";
+    if (record.status === "credible") return "Credible sighting";
+    return "Sighting";
+  }
+  if (record.type === "hornet-record") return "Hornet record";
+  return "Record";
+}
+
+function recordClass(record) {
+  if (record.type === "nest") return "alert";
+  if (record.type === "sighting") return "alert amber";
+  return "alert green";
+}
+
+function isSouthWest(record, radiusMiles) {
+  var text = ((record.location || "") + " " + (record.description || "")).toLowerCase();
+  for (var i = 0; i < SW_COUNTIES.length; i++) {
+    if (text.indexOf(SW_COUNTIES[i]) !== -1) return true;
+  }
+  var distance = distanceFromSherborne(record);
+  return distance !== null && distance <= radiusMiles;
+}
+
+function settingsFiltered(records) {
+  return records.filter(function (record) {
+    if (settings.confirmedOnly && record.status !== "confirmed") return false;
+    var distance = distanceFromSherborne(record);
+    if (distance !== null && distance > settings.radiusMiles) return false;
+    return true;
+  });
+}
+
+function chipFiltered(records) {
+  if (currentFilter === "confirmed" || currentFilter === "official") {
+    return records.filter(function (record) { return record.status === "confirmed"; });
+  }
+  if (currentFilter === "nests") {
+    return records.filter(function (record) { return record.type === "nest"; });
+  }
+  return records;
+}
+
+function sortRecords(records) {
+  return records.slice().sort(function (a, b) {
+    if (!a.eventDate && !b.eventDate) return 0;
+    if (!a.eventDate) return 1;
+    if (!b.eventDate) return -1;
+    if (a.eventDate < b.eventDate) return 1;
+    if (a.eventDate > b.eventDate) return -1;
+    return 0;
+  });
+}
+
+function computeStats() {
+  var filtered = settingsFiltered(allRecords);
+  var nearbyConfirmed = filtered.filter(function (record) {
+    return record.status === "confirmed" && (record.type === "sighting" || record.type === "nest");
+  }).length;
+  var confirmedNests = filtered.filter(function (record) {
+    return record.type === "nest" && record.status === "confirmed";
+  }).length;
+  var southWest = allRecords.filter(function (record) {
+    if (settings.confirmedOnly && record.status !== "confirmed") return false;
+    return isSouthWest(record, settings.radiusMiles);
+  }).length;
+  return { nearbyConfirmed: nearbyConfirmed, confirmedNests: confirmedNests, southWest: southWest };
+}
+
+function mapsLink(record) {
+  return "https://www.google.com/maps/search/?api=1&query=" + record.latitude + "," + record.longitude;
+}
+
+function cardHtml(record) {
+  var distance = distanceFromSherborne(record);
+  var distanceText = distance === null ? "Distance unknown" : Math.round(distance) + " miles from Sherborne";
+  var html = '<article class="' + recordClass(record) + '" tabindex="0">';
+  html += '<div class="topline"><span>' + escapeHtml(recordTitle(record)) + '</span><span class="pill">' + escapeHtml(String(record.status || "unclassified").toUpperCase()) + '</span></div>';
+  html += '<div class="meta">' + escapeHtml(record.location || "Location not given") + ' · ' + escapeHtml(formatDate(record.eventDate)) + ' · ' + escapeHtml(distanceText) + '</div>';
+  html += '<p>' + escapeHtml(record.description || "") + '</p>';
+  html += '<div class="source">Source: Asian Hornet Map UK</div>';
+  html += '<div class="details">';
+  html += '<div><strong>Location:</strong> ' + escapeHtml(record.location || "Location not given") + '</div>';
+  html += '<div><strong>Coordinates:</strong> ' + escapeHtml(String(record.latitude)) + ', ' + escapeHtml(String(record.longitude)) + '</div>';
+  html += '<div><strong>Status:</strong> ' + escapeHtml(record.status || "unclassified") + ' · <strong>Type:</strong> ' + escapeHtml(record.type || "other") + '</div>';
+  if (record.latitude != null && record.longitude != null) {
+    html += '<div style="margin-top:8px"><a href="' + escapeHtml(mapsLink(record)) + '" target="_blank" rel="noopener">Open in Google Maps</a></div>';
+  }
+  html += '</div>';
+  html += '<div class="tap-hint">Tap to show details</div>';
+  html += '</article>';
+  return html;
+}
+
+function renderLists() {
+  var visible = chipFiltered(settingsFiltered(sortRecords(allRecords)));
+  var homeList = document.getElementById("homeAlerts");
+  var alertsList = document.getElementById("allAlerts");
+  var note = "Showing " + visible.length + " record" + (visible.length === 1 ? "" : "s") +
+    " within " + settings.radiusMiles + " miles of Sherborne" +
+    (settings.confirmedOnly ? " (confirmed only)" : "") + ".";
+  document.getElementById("homeNote").textContent = note;
+  document.getElementById("alertsNote").textContent = note;
+  if (visible.length === 0) {
+    homeList.innerHTML = '<p class="muted">No records match the current filter and settings.</p>';
+    alertsList.innerHTML = '<p class="muted">No records match the current filter and settings.</p>';
+    return;
+  }
+  homeList.innerHTML = visible.slice(0, 10).map(cardHtml).join("");
+  alertsList.innerHTML = visible.map(cardHtml).join("");
+}
+
+function renderStats() {
+  var stats = computeStats();
+  document.getElementById("statNearby").textContent = stats.nearbyConfirmed;
+  document.getElementById("statNests").textContent = stats.confirmedNests;
+  document.getElementById("statSW").textContent = stats.southWest;
+  document.getElementById("statChecked").textContent = formatCheckedAt(checkedAt);
+  document.getElementById("areaTitle").textContent = "📍 Sherborne · " + settings.radiusMiles + " miles";
+  document.getElementById("mapNote").textContent = "Showing records within " + settings.radiusMiles + " miles of Sherborne" +
+    (settings.confirmedOnly ? " (confirmed only)" : "") + ".";
+}
+
+function markerIcon(record) {
+  var cls = record.type === "nest" ? "nest" : record.type === "sighting" ? "sighting" : "other";
+  return L.divIcon({ className: "", html: '<span class="mk ' + cls + '"></span>', iconSize: [18, 18], iconAnchor: [9, 9] });
+}
+
+function popupHtml(record) {
+  var distance = distanceFromSherborne(record);
+  var distanceText = distance === null ? "Distance unknown" : Math.round(distance) + " miles from Sherborne";
+  return "<strong>" + escapeHtml(record.location || "Location not given") + "</strong><br>" +
+    escapeHtml(recordTitle(record)) + " · " + escapeHtml(formatDate(record.eventDate)) + "<br>" +
+    escapeHtml(distanceText);
+}
+
+function fitMapView(map, records) {
+  var points = [[SHERBORNE.lat, SHERBORNE.lon]];
+  records.forEach(function (record) {
+    if (typeof record.latitude === "number" && typeof record.longitude === "number") {
+      points.push([record.latitude, record.longitude]);
+    }
+  });
+  if (points.length > 1) {
+    map.fitBounds(L.latLngBounds(points).pad(0.2));
+  } else {
+    map.setView([SHERBORNE.lat, SHERBORNE.lon], 8);
+  }
+}
+
+function buildMap(elementId) {
+  var map = L.map(elementId, { scrollWheelZoom: false });
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  L.marker([SHERBORNE.lat, SHERBORNE.lon], {
+    icon: L.divIcon({ className: "", html: '<span class="mk home"></span>', iconSize: [18, 18], iconAnchor: [9, 9] })
+  }).addTo(map).bindPopup("<strong>Sherborne</strong><br>Your alert area centre");
+  L.circle([SHERBORNE.lat, SHERBORNE.lon], {
+    radius: settings.radiusMiles * 1609.34,
+    color: "#20251f",
+    weight: 1,
+    fillOpacity: 0.03
+  }).addTo(map);
+  return map;
+}
+
+function refreshMapMarkers(map, records) {
+  if (!map) return;
+  map.eachLayer(function (layer) {
+    if (layer instanceof L.Circle) {
+      layer.setRadius(settings.radiusMiles * 1609.34);
+    }
+    if (layer instanceof L.Marker && layer.options.icon && layer.options.icon.options.html && layer.options.icon.options.html.indexOf("mk home") === -1) {
+      map.removeLayer(layer);
+    }
+  });
+  records.forEach(function (record) {
+    if (typeof record.latitude !== "number" || typeof record.longitude !== "number") return;
+    L.marker([record.latitude, record.longitude], { icon: markerIcon(record) })
+      .addTo(map)
+      .bindPopup(popupHtml(record));
+  });
+  fitMapView(map, records);
+}
+
+function initHomeMap() {
+  if (homeMap) { homeMap.invalidateSize(); return; }
+  var element = document.getElementById("homeMap");
+  if (typeof L === "undefined") {
+    element.innerHTML = '<p class="muted" style="padding:16px">The map could not load. Check your connection and refresh the page.</p>';
+    return;
+  }
+  homeMap = buildMap("homeMap");
+  refreshMapMarkers(homeMap, settingsFiltered(sortRecords(allRecords)));
+}
+
+function initFullMap() {
+  if (fullMap) { fullMap.invalidateSize(); return; }
+  var element = document.getElementById("fullMap");
+  if (typeof L === "undefined") {
+    element.innerHTML = '<p class="muted" style="padding:16px">The map could not load. Check your connection and refresh the page.</p>';
+    return;
+  }
+  fullMap = buildMap("fullMap");
+  refreshMapMarkers(fullMap, settingsFiltered(sortRecords(allRecords)));
+}
+
+function renderMaps() {
+  if (homeMap) refreshMapMarkers(homeMap, settingsFiltered(sortRecords(allRecords)));
+  if (fullMap) refreshMapMarkers(fullMap, settingsFiltered(sortRecords(allRecords)));
+}
+
+function renderAll() {
+  renderStats();
+  renderLists();
+  renderMaps();
+}
+
+function showView(name) {
+  currentView = name;
+  var views = document.querySelectorAll(".view");
+  for (var i = 0; i < views.length; i++) views[i].classList.remove("active");
+  var target = document.getElementById("view-" + name);
+  if (target) target.classList.add("active");
+  var navButtons = document.querySelectorAll("nav button");
+  for (var j = 0; j < navButtons.length; j++) {
+    navButtons[j].classList.toggle("active", navButtons[j].getAttribute("data-view") === name);
+  }
+  window.scrollTo(0, 0);
+  if (name === "home") initHomeMap();
+  if (name === "map") initFullMap();
+  if (name === "updates") loadUpdates();
+  if (name === "notifications") loadLatest();
+}
+
+function loadUpdates() {
+  if (sourcesLoaded) return;
+  var container = document.getElementById("updatesList");
+  container.innerHTML = '<p class="muted">Loading updates…</p>';
+  fetch("/api/check-sources")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      if (!data.ok) throw new Error(data.error || "The updates feed could not be read.");
+      sourcesLoaded = true;
+      var articles = data.articles || [];
+      if (articles.length === 0) {
+        container.innerHTML = '<p class="muted">No hornet articles found in the APHA bee-health feed.</p>';
+        return;
+      }
+      container.innerHTML = articles.map(function (article) {
+        return '<div class="article"><a href="' + escapeHtml(article.url || "#") + '" target="_blank" rel="noopener">' +
+          escapeHtml(article.title || "Untitled") + '</a><div class="meta">' +
+          escapeHtml(formatCheckedAt(article.published)) + ' · ' + escapeHtml(article.type || "information") +
+          '</div></div>';
+      }).join("");
+    })
+    .catch(function (error) {
+      sourcesFailed = true;
+      container.innerHTML = '<div class="error">Updates could not be loaded: ' + escapeHtml(error.message) +
+        '<br><button type="button" class="btn" id="updatesRetry">Try again</button></div>';
+      var retry = document.getElementById("updatesRetry");
+      if (retry) retry.addEventListener("click", function () { sourcesLoaded = false; loadUpdates(); });
+    });
+}
+
+function renderLatest() {
+  var container = document.getElementById("latestList");
+  var note = document.getElementById("latestNote");
+  if (!latestData || !latestData.ok) {
+    note.textContent = "The latest new records could not be loaded.";
+    container.innerHTML = '<div class="error">New-record information is unavailable right now. Please try again later.</div>';
+    return;
+  }
+  note.textContent = "Last checked: " + formatCheckedAt(latestData.lastCheckedAt || latestData.checkedAt) + ".";
+  var records = latestData.newRecords || [];
+  if (records.length === 0) {
+    container.innerHTML = '<p class="muted">No new records were found at the last check. When the monitor finds a new record, it will appear here and the owner is emailed.</p>';
+    return;
+  }
+  container.innerHTML = '<p class="muted">' + records.length + ' new record' + (records.length === 1 ? '' : 's') + ' found at the last check:</p>' +
+    sortRecords(records).map(cardHtml).join("");
+}
+
+function loadLatest() {
+  var container = document.getElementById("latestList");
+  if (!latestData) container.innerHTML = '<p class="muted">Loading…</p>';
+  fetch("/api/latest")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      latestData = data;
+      renderLatest();
+    })
+    .catch(function () {
+      latestData = null;
+      renderLatest();
+    });
+}
+
+function loadData() {
+  var errorBox = document.getElementById("loadError");
+  errorBox.hidden = true;
+  errorBox.innerHTML = "";
+  document.getElementById("homeAlerts").innerHTML = '<p class="muted">Loading live records…</p>';
+  document.getElementById("allAlerts").innerHTML = '<p class="muted">Loading live records…</p>';
+  document.getElementById("homeNote").textContent = "Loading live records…";
+  document.getElementById("alertsNote").textContent = "Loading live records…";
+
+  fetch("/api/check-map")
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      if (!data.ok) throw new Error(data.error || "The map data could not be read.");
+      allRecords = data.records || data.records2026 || [];
+      checkedAt = data.checkedAt || null;
+      renderAll();
+      if (currentView === "home") initHomeMap();
+    })
+    .catch(function (error) {
+      errorBox.hidden = false;
+      errorBox.innerHTML = "Live records could not be loaded: " + escapeHtml(error.message) +
+        "<br>Please check your connection and try again." +
+        '<br><button type="button" class="btn" id="loadRetry">Try again</button>';
+      document.getElementById("homeAlerts").innerHTML = '<p class="muted">No live records to show.</p>';
+      document.getElementById("allAlerts").innerHTML = '<p class="muted">No live records to show.</p>';
+      document.getElementById("homeNote").textContent = "Live records could not be loaded.";
+      document.getElementById("alertsNote").textContent = "Live records could not be loaded.";
+      var retry = document.getElementById("loadRetry");
+      if (retry) retry.addEventListener("click", loadData);
+    });
+
+  fetch("/api/latest")
+    .then(function (response) { return response.json(); })
+    .then(function (data) { latestData = data; })
+    .catch(function () { latestData = null; });
+}
+
+document.querySelectorAll("nav button").forEach(function (button) {
+  button.addEventListener("click", function () {
+    showView(button.getAttribute("data-view"));
+  });
+});
+
+document.getElementById("bellBtn").addEventListener("click", function () {
+  showView("notifications");
+});
+
+document.getElementById("settingsBtn").addEventListener("click", function () {
+  var panel = document.getElementById("settingsPanel");
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) {
+    var radios = document.querySelectorAll('input[name="radius"]');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].checked = Number(radios[i].value) === settings.radiusMiles;
+    }
+    document.getElementById("confirmedOnly").checked = settings.confirmedOnly;
+  }
+});
+
+document.getElementById("settingsDone").addEventListener("click", function () {
+  document.getElementById("settingsPanel").hidden = true;
+  renderAll();
+});
+
+document.querySelectorAll('input[name="radius"]').forEach(function (radio) {
+  radio.addEventListener("change", function () {
+    settings.radiusMiles = Number(radio.value);
+    saveSettings();
+    renderAll();
+  });
+});
+
+document.getElementById("confirmedOnly").addEventListener("change", function (event) {
+  settings.confirmedOnly = event.target.checked;
+  saveSettings();
+  renderAll();
+});
+
+document.getElementById("filters").addEventListener("click", function (event) {
+  var button = event.target.closest(".filter");
+  if (!button) return;
+  currentFilter = button.getAttribute("data-filter");
+  var buttons = document.querySelectorAll("#filters .filter");
+  for (var i = 0; i < buttons.length; i++) {
+    buttons[i].classList.toggle("active", buttons[i] === button);
+  }
+  renderLists();
+});
+
+document.getElementById("homeAlerts").addEventListener("click", function (event) {
+  if (event.target.closest("a")) return;
+  var card = event.target.closest(".alert");
+  if (card) card.classList.toggle("open");
+});
+
+document.getElementById("allAlerts").addEventListener("click", function (event) {
+  if (event.target.closest("a")) return;
+  var card = event.target.closest(".alert");
+  if (card) card.classList.toggle("open");
+});
+
+document.getElementById("latestList").addEventListener("click", function (event) {
+  if (event.target.closest("a")) return;
+  var card = event.target.closest(".alert");
+  if (card) card.classList.toggle("open");
+});
+
+loadData();
+</script>
+</div></body></html>
