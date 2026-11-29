@@ -126,6 +126,12 @@ jobs:
                   f"\U0001f41d New Asian hornet records detected \u2014 {checked_date}"
               )
 
+          # Same new records, as a payload for the push endpoint.
+          # /api/notify only sends notifications for the records it
+          # is passed; it never touches the Redis baseline.
+          with open("notify-payload.json", "w", encoding="utf-8") as handle:
+              json.dump({"records": new_records}, handle)
+
           print(f"{found} new record(s). Issue text prepared.")
           PY
 
@@ -135,4 +141,21 @@ jobs:
             gh issue create \
               --title "$(cat issue-title.txt)" \
               --body-file issue-body.md
+          fi
+
+          # Also send the new records as a push notification.
+          # notify-payload.json only exists when new records were
+          # found, so nothing is sent when there is nothing new.
+          # A push failure must not fail the run: the email alert
+          # above is the fallback, and this step only warns.
+          if [ -f notify-payload.json ]; then
+            curl --fail --silent --show-error \
+              --retry 2 \
+              --retry-delay 10 \
+              --max-time 60 \
+              -H "Content-Type: application/json" \
+              -H "x-notify-secret: ${{ secrets.NOTIFY_SECRET }}" \
+              --data-binary @notify-payload.json \
+              "https://hornet-alert-uk.vercel.app/api/notify" \
+              || echo "WARNING: push notification send failed; the email alert above still went out."
           fi
