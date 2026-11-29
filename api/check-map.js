@@ -1,5 +1,6 @@
 export default async function handler(req, res) {
   const checkedAt = new Date().toISOString();
+  const currentYear = new Date().getUTCFullYear();
 
   const mapId = "1BGAdYHaIszxPKWrjX8dASHpU8mN-_2HV";
   const kmlUrl =
@@ -144,7 +145,7 @@ export default async function handler(req, res) {
         const month = months[written[2].toLowerCase()];
 
         if (day >= 1 && day <= 31) {
-          return `2026-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+          return `${currentYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
         }
       }
 
@@ -154,21 +155,21 @@ export default async function handler(req, res) {
     const folders =
       kml.match(/<Folder[\s\S]*?<\/Folder>/gi) || [];
 
-    const folder2026 = folders.find(folder => {
+    const currentYearFolder = folders.find(folder => {
       const name =
         folder.match(/<name>([\s\S]*?)<\/name>/i)?.[1] || "";
 
-      return decode(name) === "2026";
+      return decode(name) === String(currentYear);
     });
 
-    if (!folder2026) {
-      throw new Error("2026 map layer not found");
+    if (!currentYearFolder) {
+      throw new Error(`${currentYear} map layer not found`);
     }
 
     const placemarks =
-      folder2026.match(/<Placemark[\s\S]*?<\/Placemark>/gi) || [];
+      currentYearFolder.match(/<Placemark[\s\S]*?<\/Placemark>/gi) || [];
 
-    const records2026 = placemarks
+    const records = placemarks
       .map(placemark => {
         const name =
           placemark.match(/<name>([\s\S]*?)<\/name>/i)?.[1] || "";
@@ -208,7 +209,7 @@ export default async function handler(req, res) {
          * the same record should keep the same ID.
          */
         const fingerprint = [
-          "2026",
+          String(currentYear),
           cleanLocation.toLowerCase(),
           cleanDescription.toLowerCase(),
           latitude.toFixed(5),
@@ -217,7 +218,7 @@ export default async function handler(req, res) {
 
         return {
           id: fingerprint,
-          year: 2026,
+          year: currentYear,
           eventDate,
           location: cleanLocation,
           description: cleanDescription,
@@ -230,29 +231,29 @@ export default async function handler(req, res) {
       .filter(Boolean);
 
     const summary = {
-      total: records2026.length,
+      total: records.length,
 
-      sightings: records2026.filter(
+      sightings: records.filter(
         record => record.type === "sighting"
       ).length,
 
-      nests: records2026.filter(
+      nests: records.filter(
         record => record.type === "nest"
       ).length,
 
-      hornetRecords: records2026.filter(
+      hornetRecords: records.filter(
         record => record.type === "hornet-record"
       ).length,
 
-      unclassified: records2026.filter(
+      unclassified: records.filter(
         record => record.status === "unclassified"
       ).length,
 
-      datesExtracted: records2026.filter(
+      datesExtracted: records.filter(
         record => record.eventDate
       ).length,
 
-      datesMissing: records2026.filter(
+      datesMissing: records.filter(
         record => !record.eventDate
       ).length
     };
@@ -261,6 +262,7 @@ export default async function handler(req, res) {
       ok: true,
       service: "Hornet Alert UK",
       checkedAt,
+      year: currentYear,
 
       source: {
         name: "Asian Hornet Map UK",
@@ -272,7 +274,8 @@ export default async function handler(req, res) {
         "Classification and event dates are derived from the map wording. Original wording is preserved.",
 
       summary,
-      records2026
+      records,
+      records2026: records
     });
 
   } catch (error) {
