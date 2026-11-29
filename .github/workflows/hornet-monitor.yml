@@ -3,6 +3,8 @@ name: Hornet Alert UK Monitor
 on:
   schedule:
     - cron: '3,13,23,33,43,53 * * * *'
+    # Monthly heartbeat (see the keepalive job below).
+    - cron: '0 9 1 * *'
   workflow_dispatch:
 
 permissions:
@@ -14,6 +16,26 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check that the alert secrets are set
+        run: |
+          # The monitor cannot alert without these. Fail loudly
+          # here (finding #11) rather than letting push die
+          # silently later: a missing secret used to mean the
+          # notify call sent an empty header, got a 403, and
+          # only warned in the log while the run still passed.
+          if [ -z "${{ secrets.MONITOR_SECRET }}" ]; then
+            echo "ERROR: GitHub secret MONITOR_SECRET is not set." >&2
+            echo "Add it in the repository Settings (Secrets and variables > Actions)," >&2
+            echo "with the same value as the MONITOR_SECRET Vercel environment variable." >&2
+            exit 1
+          fi
+          if [ -z "${{ secrets.NOTIFY_SECRET }}" ]; then
+            echo "ERROR: GitHub secret NOTIFY_SECRET is not set." >&2
+            echo "Add it in the repository Settings (Secrets and variables > Actions)," >&2
+            echo "with the same value as the NOTIFY_SECRET Vercel environment variable." >&2
+            exit 1
+          fi
+
       - name: Check for new hornet map records
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -21,12 +43,28 @@ jobs:
           # Ask the monitor endpoint for any records that have
           # appeared on the map since the stored baseline.
           # --fail makes API errors fail this run visibly.
+          #
+          # No --retry here (finding #4): the endpoint advances
+          # the shared Redis baseline on every call, so if a
+          # first call succeeded but its response was lost, a
+          # retry would return "no new records" and the alert
+          # would vanish with a success log.
           curl --fail --silent --show-error \
-            --retry 2 \
-            --retry-delay 10 \
             --max-time 60 \
+            -H "x-monitor-secret: ${{ secrets.MONITOR_SECRET }}" \
             -o new-records.json \
             "https://hornet-alert-uk.vercel.app/api/check-new-records"
+
+          # Also ask for new high-priority APHA articles
+          # (finding #28). A feed outage must not block the map
+          # alerts, so a failure here only warns and the run
+          # continues with map records only.
+          curl --fail --silent --show-error \
+            --max-time 60 \
+            -H "x-monitor-secret: ${{ secrets.MONITOR_SECRET }}" \
+            -o new-articles.json \
+            "https://hornet-alert-uk.vercel.app/api/check-new-articles" \
+            || echo "WARNING: APHA article check failed; continuing with map records only."
 
           # Work out whether there is anything new, and if so
           # build the text of a GitHub issue for it.
@@ -40,6 +78,12 @@ jobs:
 
           SHERBORNE_LAT = 50.9466
           SHERBORNE_LON = -2.5180
+          # Alert radius (finding #3): only records within 100
+          # miles of Sherborne trigger an email or a push. The
+          # app's own radius setting is separate — the alert
+          # path used to announce every new UK record as "near
+          # Sherborne", including ones in Scotland.
+          ALERT_RADIUS_MILES = 100
           APP_URL = "https://hornet-alert-uk.vercel.app/"
 
           def haversine_miles(lat1, lon1, lat2, lon2):
@@ -54,11 +98,18 @@ jobs:
               )
               return earth_radius_miles * 2 * math.asin(math.sqrt(a))
 
-          with open("new-records.json", encoding="utf-8") as handle:
-              data = json.load(handle)
+          def load_json(path):
+              try:
+                  with open(path, encoding="utf-8") as handle:
+                      data = json.load(handle)
+              except (OSError, ValueError):
+                  return None
+              return data if isinstance(data, dict) else None
 
-          if not data.get("ok"):
-              print("Monitor endpoint returned ok=false:", data, file=sys.stderr)
+          data = load_json("new-records.json")
+
+          if not data or not data.get("ok"):
+              print("Monitor endpoint returned no usable data:", data, file=sys.stderr)
               sys.exit(1)
 
           new_records = data.get("newRecords") or []
@@ -66,47 +117,99 @@ jobs:
           checked_at = data.get("checkedAt") or ""
           checked_date = checked_at[:10]
 
-          if found == 0 or not new_records:
-              print("No new hornet records. No issue created.")
+          articles_data = load_json("new-articles.json")
+          new_articles = []
+          if articles_data and articles_data.get("ok"):
+              new_articles = articles_data.get("newArticles") or []
+
+          # Keep only records within the alert radius. Records
+          # without coordinates cannot be measured, so they are
+          # kept — better to alert than to miss one.
+          nearby_records = []
+          far_records = []
+          for record in new_records:
+              latitude = record.get("latitude")
+              longitude = record.get("longitude")
+              if latitude is None or longitude is None:
+                  nearby_records.append(record)
+                  continue
+              distance = haversine_miles(
+                  SHERBORNE_LAT, SHERBORNE_LON, latitude, longitude
+              )
+              if distance <= ALERT_RADIUS_MILES:
+                  nearby_records.append(record)
+              else:
+                  far_records.append(record)
+
+          if not nearby_records and not new_articles:
+              if found == 0:
+                  print("No new hornet records. No issue created.")
+              else:
+                  print(
+                      f"{found} new record(s), all outside the "
+                      f"{ALERT_RADIUS_MILES}-mile alert area. "
+                      "No issue created."
+                  )
               sys.exit(0)
 
           lines = []
           lines.append("New records have appeared on the monitored Asian Hornet Map UK since the last check.")
           lines.append("")
           lines.append(f"Checked at: {checked_at}")
-          lines.append(f"New records found: {found}")
-          lines.append("")
-          lines.append("## New records")
+          lines.append(f"New records found: {found} ({len(nearby_records)} within {ALERT_RADIUS_MILES} miles of Sherborne)")
           lines.append("")
 
-          for record in new_records:
-              location = record.get("location") or "Location not given"
-              record_type = record.get("type") or "other"
-              status = record.get("status") or "unclassified"
-              event_date = record.get("eventDate") or "Date not given"
-              description = record.get("description") or ""
-              latitude = record.get("latitude")
-              longitude = record.get("longitude")
-              if latitude is not None and longitude is not None:
-                  distance = haversine_miles(
-                      SHERBORNE_LAT, SHERBORNE_LON, latitude, longitude
-                  )
-                  distance_text = f"{distance:.0f} miles from Sherborne"
-              else:
-                  distance_text = "Distance unknown"
-              lines.append(f"### {location}")
+          if nearby_records:
+              lines.append("## New records")
               lines.append("")
-              lines.append(f"- Type: {record_type}")
-              lines.append(f"- Status: {status}")
-              lines.append(f"- Date: {event_date}")
-              lines.append(f"- Distance: {distance_text}")
-              if description:
-                  lines.append(f"- Description: {description}")
-              if latitude is not None and longitude is not None:
-                  lines.append(
-                      f"- Map: https://www.google.com/maps/search/?api=1&query={latitude},{longitude}"
-                  )
+
+              for record in nearby_records:
+                  location = record.get("location") or "Location not given"
+                  record_type = record.get("type") or "other"
+                  status = record.get("status") or "unclassified"
+                  event_date = record.get("eventDate") or "Date not given"
+                  description = record.get("description") or ""
+                  latitude = record.get("latitude")
+                  longitude = record.get("longitude")
+                  if latitude is not None and longitude is not None:
+                      distance = haversine_miles(
+                          SHERBORNE_LAT, SHERBORNE_LON, latitude, longitude
+                      )
+                      distance_text = f"{distance:.0f} miles from Sherborne"
+                  else:
+                      distance_text = "Distance unknown"
+                  lines.append(f"### {location}")
+                  lines.append("")
+                  lines.append(f"- Type: {record_type}")
+                  lines.append(f"- Status: {status}")
+                  lines.append(f"- Date: {event_date}")
+                  lines.append(f"- Distance: {distance_text}")
+                  if description:
+                      lines.append(f"- Description: {description}")
+                  if latitude is not None and longitude is not None:
+                      lines.append(
+                          f"- Map: https://www.google.com/maps/search/?api=1&query={latitude},{longitude}"
+                      )
+                  lines.append("")
+
+          if far_records:
+              lines.append(
+                  f"{len(far_records)} further new record(s) outside the "
+                  f"{ALERT_RADIUS_MILES}-mile alert area were not included."
+              )
               lines.append("")
+
+          if new_articles:
+              lines.append("## New APHA articles")
+              lines.append("")
+              for article in new_articles:
+                  lines.append(f"### {article.get('title') or 'Untitled article'}")
+                  lines.append("")
+                  lines.append(f"- Published: {article.get('published') or 'Date not given'}")
+                  lines.append(f"- Type: {article.get('type') or 'information'}")
+                  if article.get("url"):
+                      lines.append(f"- Link: {article.get('url')}")
+                  lines.append("")
 
           lines.append("## View them in the app")
           lines.append("")
@@ -121,33 +224,69 @@ jobs:
           with open("issue-body.md", "w", encoding="utf-8") as handle:
               handle.write("\n".join(lines))
 
-          with open("issue-title.txt", "w", encoding="utf-8") as handle:
-              handle.write(
+          if nearby_records:
+              issue_title = (
                   f"\U0001f41d New Asian hornet records detected \u2014 {checked_date}"
               )
+          else:
+              issue_title = (
+                  f"\U0001F4F0 New APHA article on Asian hornets \u2014 {checked_date}"
+              )
 
-          # Same new records, as a payload for the push endpoint.
-          # /api/notify only sends notifications for the records it
-          # is passed; it never touches the Redis baseline.
+          with open("issue-title.txt", "w", encoding="utf-8") as handle:
+              handle.write(issue_title)
+
+          # Same new records and articles, as a payload for the
+          # push endpoint. /api/notify only sends notifications
+          # for what it is passed; it never touches the Redis
+          # baseline. checkedAt goes in so the notification tag
+          # is unique per batch (finding #25).
           with open("notify-payload.json", "w", encoding="utf-8") as handle:
-              json.dump({"records": new_records}, handle)
+              json.dump({
+                  "records": nearby_records,
+                  "articles": new_articles,
+                  "checkedAt": checked_at
+              }, handle)
 
-          print(f"{found} new record(s). Issue text prepared.")
+          print(
+              f"{len(nearby_records)} new record(s) within range and "
+              f"{len(new_articles)} new article(s). Issue text prepared."
+          )
           PY
 
           # Only create an issue when the Python step found
-          # new records. Otherwise exit cleanly with nothing sent.
+          # something new. Otherwise exit cleanly with nothing sent.
+          # Retry the create (finding #4): the baseline has
+          # already advanced by this point, so if the issue
+          # fails the alert is lost silently. Three attempts,
+          # then fail the run loudly so the failure is visible.
           if [ -f issue-body.md ]; then
-            gh issue create \
-              --title "$(cat issue-title.txt)" \
-              --body-file issue-body.md
+            created=""
+            for attempt in 1 2 3; do
+              if gh issue create \
+                --title "$(cat issue-title.txt)" \
+                --body-file issue-body.md; then
+                created="yes"
+                break
+              fi
+              echo "WARNING: gh issue create failed (attempt $attempt of 3)." >&2
+              if [ "$attempt" != "3" ]; then
+                sleep 10
+              fi
+            done
+            if [ -z "$created" ]; then
+              echo "ERROR: could not create the alert issue after 3 attempts. The new records have already been marked as seen, so check the Actions log and re-run the workflow." >&2
+              exit 1
+            fi
           fi
 
-          # Also send the new records as a push notification.
-          # notify-payload.json only exists when new records were
-          # found, so nothing is sent when there is nothing new.
-          # A push failure must not fail the run: the email alert
-          # above is the fallback, and this step only warns.
+          # Also send the new records and articles as a push
+          # notification. notify-payload.json only exists when
+          # something new was found, so nothing is sent when
+          # there is nothing new. A push failure must not fail
+          # the run: the email alert above is the fallback, and
+          # this step only warns. Retrying is safe here — the
+          # notify call never touches the baseline.
           if [ -f notify-payload.json ]; then
             curl --fail --silent --show-error \
               --retry 2 \
@@ -156,6 +295,98 @@ jobs:
               -H "Content-Type: application/json" \
               -H "x-notify-secret: ${{ secrets.NOTIFY_SECRET }}" \
               --data-binary @notify-payload.json \
+              -o notify-response.json \
               "https://hornet-alert-uk.vercel.app/api/notify" \
               || echo "WARNING: push notification send failed; the email alert above still went out."
+            if [ -f notify-response.json ]; then
+              # A vapidInvalid response means the VAPID keys
+              # were rotated and every stored subscription is
+              # dead (finding #26). Surface it loudly: the fix
+              # is in the README runbook (re-subscribe from the
+              # app), not another deploy.
+              if grep -q '"vapidInvalid":true' notify-response.json; then
+                echo "WARNING: push endpoint reports vapidInvalid — the VAPID keys no longer match the stored subscriptions. See the README runbook (VAPID rotation)." >&2
+              fi
+            fi
           fi
+
+  # Monthly heartbeat (finding #1).
+  #
+  # GitHub disables scheduled workflows in a public repo when
+  # no repository activity has occurred in 60 days — and
+  # workflow runs do NOT count as activity. The 10-minute
+  # trigger alone therefore cannot keep this monitor alive:
+  # the repo needs a real commit. Once a month this job writes
+  # the monitor's latest health into a status file on main and
+  # pushes it. That commit is genuine repository activity
+  # (it records real monitor state), it is monthly rather than
+  # daily so it stays quiet, and it also triggers one Vercel
+  # redeploy a month.
+  #
+  # The docs do not say whether a push to a non-default branch
+  # counts as activity, so the heartbeat goes to main — the
+  # only form everyone agrees resets the clock.
+  keepalive:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' && github.event.schedule == '0 9 1 * *'
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Write the monitor heartbeat file
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from datetime import datetime, timezone
+
+          now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+          last_checked = "unknown"
+          new_records = "unknown"
+          try:
+              with urllib.request.urlopen(
+                  "https://hornet-alert-uk.vercel.app/api/latest",
+                  timeout=30,
+              ) as response:
+                  data = json.load(response)
+              last_checked = data.get("lastCheckedAt") or "unknown"
+              new_records = len(data.get("newRecords") or [])
+          except Exception as error:
+              print(f"WARNING: could not read /api/latest: {error}")
+
+          lines = [
+              "# Hornet Alert UK monitor heartbeat",
+              "",
+              "This file is updated once a month by the monitor workflow. "
+              "The commit keeps the repository active so GitHub does not "
+              "disable the scheduled monitor under its 60-day inactivity rule.",
+              "",
+              f"Last updated: {now}",
+              f"Last monitor check: {last_checked}",
+              f"New records at last check: {new_records}",
+              "",
+          ]
+
+          os.makedirs(".github", exist_ok=True)
+
+          with open(".github/monitor-heartbeat.md", "w", encoding="utf-8") as handle:
+              handle.write("\n".join(lines))
+
+          print(f"Heartbeat written. Last monitor check: {last_checked}.")
+          PY
+
+      - name: Commit and push the heartbeat
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/monitor-heartbeat.md
+          if git diff --cached --quiet; then
+            echo "Heartbeat file unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "Monthly monitor heartbeat"
+          git push
